@@ -115,7 +115,6 @@ def _network(ts, s, capacities=None):
     n.add("StorageUnit", "BESS", bus="renewables", carrier="electricity",
           p_nom_extendable=sizing, p_nom=0 if sizing else capacities["BESS"],
           p_nom_mod=1.0 if sizing else 0.0,
-          p_nom_min=s.peak_mw * s.storage_share if sizing and s.mode == "NSW" else 0,
           max_hours=s.storage_duration_h or 1.0, efficiency_store=BESS_EFFICIENCY_STORE, efficiency_dispatch=BESS_EFFICIENCY_DISPATCH,
           cyclic_state_of_charge=True, marginal_cost=0.01,
           capital_cost=s.storage_duration_h * 12 * s.storage_tariff if sizing else 0)
@@ -154,7 +153,7 @@ def _limit_dispatch_curtailment(n, ts, s, generation, storage_power):
                               name="Load_before_curtailment")
 
 
-def _solve(n, ts, s):
+def _solve(n, ts, s, firming=None):
     m = n.optimize.create_model(include_objective_constant=False)
     g = m.variables["Generator-p"]
     delivery = m.variables["Link-p"].sel(name="Delivery")
@@ -179,6 +178,11 @@ def _solve(n, ts, s):
     discharge = m.variables["StorageUnit-p_dispatch"].sel(name="BESS")
     m.add_constraints(discharge <= delivery, name="Storage_to_customer")
     storage = n.components.storage_units.static
+    if storage.p_nom_extendable.BESS and s.mode == "NSW":
+        renewable_capacity = m.variables["Generator-p_nom"].sel(name=["PV", "Wind"]).sum()
+        storage_capacity = m.variables["StorageUnit-p_nom"].sel(name="BESS")
+        m.add_constraints(storage_capacity >= s.storage_share * renewable_capacity,
+                          name="NSW_storage_share")
     if not storage.p_nom_extendable.BESS:
         generators = n.components.generators.static
         generation = generators.at["PV", "p_nom"] * ts.ts_PVGen + generators.at["Wind", "p_nom"] * ts.ts_WindGen
@@ -190,8 +194,13 @@ def _solve(n, ts, s):
         m.add_constraints(m.variables["StorageUnit-p_store"].sel(name="BESS") <= power * charging,
                           name="Charge_mode")
         m.add_constraints(discharge <= power * (1 - charging), name="Discharge_mode")
+    if firming is not None:
+        firming.add_to_model(m, ts, delivery, discharge)
     status, condition = n.optimize.solve_model(solver_name="highs", io_api="direct",
                                                log_to_console=False, threads=1)
+    if condition == "infeasible" and firming is not None:
+        raise ValueError("The firm-cover target cannot be met in every hour with the existing "
+                         "portfolio and eligible offers. Add eligible MW or lower the target.")
     if status != "ok" or condition != "optimal":
         raise ValueError(f"No optimal portfolio found ({condition}). Check the selected profiles and matching targets.")
 
@@ -212,8 +221,13 @@ def optimise_procurement(ts: pd.DataFrame, s: Procurement) -> dict:
         capacities = {name: int(round(value)) for name, value in capacities.items()}
         del n
         gc.collect()
+    return dispatch_procurement(ts, s, capacities)
+
+
+def dispatch_procurement(ts, s, capacities, firming=None):
+    """Dispatch an already-sized portfolio under the original procurement rules."""
     n = _network(ts, s, capacities)
-    _solve(n, ts, s)
+    _solve(n, ts, s, firming)
     g = n.components.generators.dynamic.p
     storage = n.components.storage_units.dynamic
     dispatch = pd.DataFrame({
@@ -249,7 +263,9 @@ def optimise_procurement(ts: pd.DataFrame, s: Procurement) -> dict:
                             float(dispatch.Wind.sum()) / annual_load),
                            ("PV volume / annual load", (1 - s.wind_share) * s.annual_match,
                             float(dispatch.PV.sum()) / annual_load),
-                           ("Storage / peak load", s.storage_share, capacities["BESS"] / s.peak_mw)])
+                           ("Storage / combined wind and solar capacity", s.storage_share,
+                            capacities["BESS"] / (capacities["PV"] + capacities["Wind"])
+                            if capacities["PV"] + capacities["Wind"] else float("nan"))])
     matching = [("Annual renewable volume matching", generated / annual_load),
                 ("Wind generation / annual load", float(dispatch.Wind.sum()) / annual_load),
                 ("BESS power / peak load", capacities["BESS"] / s.peak_mw),
@@ -258,8 +274,11 @@ def optimise_procurement(ts: pd.DataFrame, s: Procurement) -> dict:
         part = dispatch.loc[dispatch.index.hour // 6 == band]
         matching.append((f"Time matching · {label}", float(part["Renewable delivery"].sum()) / float(part.Load.sum())
                          if part.Load.sum() else float("nan")))
-    return {"capacities": capacities, "dispatch": dispatch, "fees": fees, "net_cost": total,
+    result = {"capacities": capacities, "dispatch": dispatch, "fees": fees, "net_cost": total,
             "spot_cost": counterfactual, "savings": counterfactual - total,
             "compliance": pd.DataFrame(compliance, columns=["Requirement", "Target", "Achieved"]),
             "matching": pd.DataFrame(matching, columns=["Metric", "Achieved"]),
             "assumptions": s}
+    if firming is not None:
+        result["hedge_mw"] = n.model.variables["Hedge-mw"].solution.to_series().to_dict()
+    return result

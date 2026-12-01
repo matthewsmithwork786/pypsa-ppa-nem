@@ -52,6 +52,14 @@ def test_six_page_workflow_runs_and_invalidates_edited_results():
     hedge_metrics = {m.label: m.value for m in app.tabs[5].metric}
     assert hedge_metrics["Net hedge cost"] != "A$0.00/MWh"
     assert any("five-minute NSW" in c.value for c in app.tabs[5].caption)
+    app.radio(key="hedge_sizing").set_value("Optimise firm cover").run()
+    app.number_input(key="hedge_swap_mw_base_limit").set_value(75.0)
+    app.number_input(key="hedge_swap_price_base").set_value(250.0)
+    next(button for button in app.button if button.label == "Optimise hedge volumes").click().run()
+    assert not app.exception
+    assert not app.error
+    assert any(m.label == "Lowest hourly firm cover" and m.value == "100.0%" for m in app.tabs[5].metric)
+    assert app.session_state["simple_result"][1]["net_cost"] == result["net_cost"]
     app.radio(key="simple_requirement_mode").set_value("AEMO").run()
     assert not app.exception
     assert not app.metric

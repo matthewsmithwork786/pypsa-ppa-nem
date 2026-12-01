@@ -72,6 +72,9 @@ def _requirements():
                      "At 0%, there is no annual curtailment limit.",
             )
             st.caption("The selected capacities stay fixed. Curtailment is only allowed after the customer load is met in that hour.")
+            nsw_minimum_mw = 0.25 * sum(capacities[:2])
+            st.caption(f"NSW sizing benchmark for these capacities: {nsw_minimum_mw:,.2f} MW / "
+                       f"{4 * nsw_minimum_mw:,.2f} MWh at four hours.")
             if capacities[2] > 0:
                 st.caption(f"Chosen storage duration: {capacities[3] / capacities[2]:g} hours.")
         return replace(s, mode="Fixed", pv_mw=capacities[0], wind_mw=capacities[1],
@@ -83,10 +86,10 @@ def _requirements():
             st.subheader("New South Wales regulatory requirement")
             annual = _percent("Annual renewables volume matching requirement (%)", 100, "simple_nsw_annual", 300)
             wind = _percent("Wind share of contracted renewable energy (%)", 40, "simple_wind")
-            storage = _percent("Peak load to be covered by storage (%)", 25, "simple_storage")
+            storage = _percent("Minimum BESS power (% of combined wind and solar capacity)", 25, "simple_storage")
             duration = st.number_input("Storage duration (hours)", min_value=0.5, max_value=24.0,
                                        value=4.0, step=0.5, key="simple_nsw_duration")
-            st.caption("Annual renewable generation, after curtailment, must meet the selected share of annual load. The selected wind share splits the annual volume target into minimum wind and PV volumes. Whole-MW sizing may slightly change the achieved mix; the results show the actual share. Storage is a minimum power reservation, with energy capacity = MW × hours.")
+            st.caption("Annual renewable generation, after curtailment, must meet the selected share of annual load. The selected wind share splits the annual volume target into minimum wind and PV volumes. Whole-MW sizing may slightly change the achieved mix; the results show the actual share. Minimum BESS power is based on combined contracted wind and solar nameplate capacity. Energy capacity is BESS power × duration.")
         return replace(s, mode="NSW", annual_match=annual, wind_share=wind, storage_share=storage, duration_h=duration)
     with st.container(border=True):
         st.subheader("AEMO proposed requirements")
@@ -188,7 +191,7 @@ def _summary(s, ts, description):
         entries["Annual renewable target"] = f"{s.annual_match:.0%}"
     if s.mode == "NSW":
         entries.update({"Wind energy share": f"{s.wind_share:.0%}",
-                        "Minimum storage": f"{s.peak_mw * s.storage_share:,.1f} MW / {s.peak_mw * s.storage_share * s.duration_h:,.1f} MWh"})
+                        "Minimum storage": f"{s.storage_share:.0%} of combined wind and solar nameplate MW"})
     elif s.mode == "AEMO":
         entries.update({f"Coverage {band}": f"{share:.0%}" for band, share in zip(BANDS, s.band_shares)})
     else:
@@ -274,7 +277,7 @@ def render():
         s = _requirements()
     with plants:
         s, ts, description, uploaded_prices = _select_plants(s)
-    fingerprint = hashlib.sha256(b"procurement-v4" + repr(asdict(s)).encode() + description.encode() +
+    fingerprint = hashlib.sha256(b"procurement-v5" + repr(asdict(s)).encode() + description.encode() +
                                   (pd.util.hash_pandas_object(ts).values.tobytes() if ts is not None else b"")).hexdigest()
     with run:
         st.header("Optimisation")
@@ -294,7 +297,7 @@ def render():
                 with st.spinner("Dispatching the chosen capacities over the full year…" if s.mode == "Fixed" else "Sizing the portfolio and dispatching the full year…"):
                     result = optimise_procurement(ts, s)
                 st.session_state["simple_result"] = (fingerprint, result)
-                st.success("Optimisation complete. Open Results to review the portfolio or Hedging to price caps and swaps.")
+                st.success("Optimisation complete. Open Results to review the portfolio or Hedging to optimise or price caps and swaps.")
             except ValueError as exc:
                 st.error(str(exc))
     with results:
@@ -308,7 +311,7 @@ def render():
 
     with hedging:
         if saved and saved[0] == fingerprint:
-            render_hedging(saved[1], uploaded_prices)
+            render_hedging(saved[1], ts, uploaded_prices, fingerprint)
         elif saved:
             st.info("Inputs have changed. Run optimisation again to update the hedging analysis.")
         else:

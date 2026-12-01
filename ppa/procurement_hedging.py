@@ -1,5 +1,5 @@
 """Financial settlement over a completed hourly procurement run."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -91,3 +91,77 @@ def daily_residual_cost(hourly):
     daily = hourly[["Load", "Before hedges", "After hedges"]].resample("D").sum()
     daily = daily.loc[daily.Load > 0]
     return daily[["Before hedges", "After hedges"]].div(daily.Load, axis=0)
+
+
+@dataclass(frozen=True)
+class FirmingOffer:
+    contract: Cap | Swap
+    max_mw: float
+    firmness: float
+
+
+@dataclass(frozen=True)
+class FirmCover:
+    target: float
+    ppa_credit: float
+    offers: dict[str, FirmingOffer]
+    costs: pd.Series
+
+    def add_to_model(self, model, ts, delivery, discharge):
+        products = pd.Index(self.offers, name="hedge_product")
+        bounds = pd.Series({name: offer.max_mw for name, offer in self.offers.items()})
+        volumes = model.add_variables(lower=0, upper=bounds.to_numpy(), coords=[products], name="Hedge-mw")
+        # All offered products overlap in at least one hour with the current product set.
+        peak = float(ts.ts_LoadMW.max())
+        firmness = np.array([offer.firmness for offer in self.offers.values()])
+        model.add_constraints((volumes * firmness).sum() <= peak, name="Hedge_volume_limit")
+        contracted = 0
+        for name, offer in self.offers.items():
+            window = (offer.contract.applies(ts.index.hour) if isinstance(offer.contract, Swap)
+                      else np.ones(len(ts)))
+            delivery_hours = pd.Series(window, index=ts.index, dtype=float)
+            contracted = contracted + volumes.sel(hedge_product=name) * (delivery_hours * offer.firmness)
+        physical = self.ppa_credit * (delivery - discharge) + discharge
+        model.add_constraints(physical + contracted >= self.target * ts.ts_LoadMW, name="Firm_cover")
+        model.objective += (volumes * self.costs.to_numpy()).sum()
+
+
+def optimise_hedges(ts, portfolio, cap_prices, offers, target, ppa_credit):
+    """Optimise eligible hedge MW and dispatch for one chronological scenario."""
+    from ppa.procurement import dispatch_procurement
+
+    if not 0 <= target <= 1 or not 0 <= ppa_credit <= 1:
+        raise ValueError("The firm-cover target and PPA firmness must be between 0% and 100%.")
+    for offer in offers.values():
+        if not np.isfinite(offer.max_mw) or offer.max_mw < 0 or not 0 < offer.firmness <= 1:
+            raise ValueError("Eligible offers need finite MW limits and positive firmness up to 100%.")
+    if not offers:
+        raise ValueError("Enter eligible offers before optimising firm cover.")
+
+    caps = {name: replace(offer.contract, mw=1) for name, offer in offers.items()
+            if isinstance(offer.contract, Cap)}
+    swaps = {name: replace(offer.contract, mw=1) for name, offer in offers.items()
+             if isinstance(offer.contract, Swap)}
+    _, unit_settlements, _ = settle_hedges(portfolio["dispatch"], caps, swaps, cap_prices)
+    costs = unit_settlements.set_index("Contract")["Net hedge cost"].reindex(offers)
+    ts = ts.astype(float).rename_axis("snapshot")
+    firming = FirmCover(target, ppa_credit, offers, costs)
+    result = dispatch_procurement(ts, portfolio["assumptions"], portfolio["capacities"], firming)
+    volumes = result["hedge_mw"]
+    caps = {name: replace(contract, mw=max(0., volumes[name])) for name, contract in caps.items()}
+    swaps = {name: replace(contract, mw=max(0., volumes[name])) for name, contract in swaps.items()}
+
+    dispatch = result["dispatch"]
+    discharge = dispatch["Battery discharge"]
+    coverage = pd.DataFrame({
+        "Firm cover target": target * dispatch.Load,
+        "PPA credit": ppa_credit * (dispatch["Renewable delivery"] - discharge).clip(lower=0),
+        "BESS contribution": discharge,
+        "Eligible hedge cover": sum(
+            volumes[name] * offer.firmness
+            * (offer.contract.applies(ts.index.hour) if isinstance(offer.contract, Swap) else 1)
+            for name, offer in offers.items()
+        ),
+    }, index=ts.index)
+    coverage["Total firm cover"] = coverage[["PPA credit", "BESS contribution", "Eligible hedge cover"]].sum(axis=1)
+    return result, caps, swaps, coverage

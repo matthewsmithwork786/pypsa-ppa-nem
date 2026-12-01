@@ -32,8 +32,8 @@ def test_nsw_energy_mix_storage_and_annual_matching(nsw_result):
     assert abs(d.Wind.sum() / (d.Wind.sum() + d.PV.sum()) - 0.4) < 0.01
     assert all(float(v).is_integer() for v in r["capacities"].values())
     assert (d.Wind + d.PV - d.Curtailed).sum() >= d.Load.sum() - 1e-4
-    assert r["capacities"]["BESS"] == 26
-    assert r["fees"]["BESS fee"] == pytest.approx(26 * 4 * 6000 * 12)
+    assert r["capacities"]["BESS"] == 59
+    assert r["fees"]["BESS fee"] == pytest.approx(59 * 4 * 6000 * 12)
 
 
 def test_aemo_nighttime_targets_require_storage_without_wind(aemo_result):
