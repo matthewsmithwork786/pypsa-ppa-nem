@@ -220,9 +220,11 @@ def _results(result):
     st.subheader("Generation & load")
     st.plotly_chart(monthly_chart(d), width="stretch")
     st.markdown("**Full-year generation duration chart**")
-    st.image(_generation_duration_png(d[["PV", "Wind", "Battery discharge", "Load"]]), width="stretch")
-    st.caption(f"All {len(d):,} hours, ranked by combined solar PV, wind and battery discharge. "
-               "The red line shows load in the corresponding hour. Solar and wind include output used for charging or sold as excess.")
+    st.image(_generation_duration_png(d[["PV supply", "Wind supply", "Battery discharge", "Battery charge", "Load"]]),
+             width="stretch")
+    st.caption(f"All {len(d):,} hours, ranked by net supply. Solar and wind in the upper stack exclude charging "
+               "and curtailment. Battery charging is also shown below zero. The gap between the stack and the "
+               "red load line shows the net grid position. Above load is net export and below load is net import.")
     with st.expander("Hourly generation & storage", expanded=False):
         first, last = d.index[0].date(), d.index[-1].date()
         start, end = st.slider("Time series view — date range to inspect", min_value=first, max_value=last,

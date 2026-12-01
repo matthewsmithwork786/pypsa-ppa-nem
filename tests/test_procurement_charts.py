@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from ppa.procurement_reporting import allocate_sources
 from ui.procurement_charts import COLOURS, generation_duration_png, hourly_chart, monthly_chart
 from ui.procurement_plants import apply_map_selection
 from ui.tabs.nem_map import _tooltip
@@ -43,19 +44,28 @@ def test_generation_duration_ranks_the_stack_and_load_together(monkeypatch):
     d["PV"] = [10, 0, 20, 10]
     d["Wind"] = [10, 5, 10, 0]
     d["Battery discharge"] = [0, 30, 0, 10]
-    d["Spot purchases"] = [0, 0, 0, 50]
-    d["Load"] = [55, 60, 65, 70]
+    d["Battery charge"] = [8, 0, 15, 0]
+    d["Curtailed"] = [2, 0, 0, 0]
+    d["Excess sold"] = [1, 0, 1, 0]
+    d["Spot purchases"] = [0, 5, 0, 0]
+    d["Load"] = [9, 40, 14, 20]
     figures = []
     monkeypatch.setattr("ui.procurement_charts.Figure.savefig",
                         lambda figure, *args, **kwargs: figures.append(figure))
 
-    generation_duration_png(d)
+    generation_duration_png(allocate_sources(d))
 
     ax = figures[0].axes[0]
-    assert [patch.get_label() for patch in ax.patches] == ["PV", "Wind", "Battery discharge"]
-    np.testing.assert_array_equal(ax.patches[-1].get_data().values, [35, 30, 20, 20])
-    np.testing.assert_array_equal(ax.patches[-1].get_data().edges, [0, 1, 2, 3, 4])
-    np.testing.assert_array_equal(ax.lines[0].get_ydata(), [60, 65, 55, 70])
+    assert [patch.get_label() for patch in ax.patches] == ["PV", "Wind", "Battery discharge", "Battery charge"]
+    net_supply = ax.patches[2].get_data().values
+    np.testing.assert_array_equal(net_supply, [35, 20, 15, 10])
+    np.testing.assert_array_equal(ax.patches[3].get_data().values, [0, 0, -15, -8])
+    np.testing.assert_array_equal(ax.patches[3].get_data().edges, [0, 1, 2, 3, 4])
+    plotted_load = ax.lines[0].get_ydata()
+    np.testing.assert_array_equal(plotted_load, [40, 20, 14, 9, 9])
+    ranked = d.iloc[[1, 3, 2, 0]]
+    np.testing.assert_array_equal(net_supply - plotted_load[:-1],
+                                  ranked["Excess sold"] - ranked["Spot purchases"])
 
 
 def test_map_click_selects_correct_technology_and_does_not_override_later_dropdown():

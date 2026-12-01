@@ -46,29 +46,33 @@ def hourly_chart(dispatch):
 
 
 def generation_duration_png(dispatch) -> bytes:
-    """Render all hours as contiguous stacked columns in a static PNG."""
-    sources = ["PV", "Wind", "Battery discharge"]
-    generation = dispatch[sources].sum(axis=1).to_numpy()
-    ranked = dispatch.iloc[np.argsort(-generation, kind="stable")]
+    """Render hourly net supply and battery charging in ranked order."""
+    sources = {"PV": "PV supply", "Wind": "Wind supply", "Battery discharge": "Battery discharge"}
+    net_supply = dispatch[list(sources.values())].sum(axis=1).to_numpy()
+    ranked = dispatch.iloc[np.argsort(-net_supply, kind="stable")]
     edges = np.arange(len(ranked) + 1)
 
     fig = Figure(figsize=(10, 4), layout="constrained")
     ax = fig.subplots()
     bottom = np.zeros(len(ranked))
-    for source in sources:
-        top = bottom + ranked[source].to_numpy()
+    for source, column in sources.items():
+        top = bottom + ranked[column].to_numpy()
         ax.stairs(top, edges, baseline=bottom, fill=True, linewidth=0,
                   color=COLOURS[source], label=source)
         bottom = top
-    ax.plot(edges[:-1] + 0.5, ranked["Load"], color=COLOURS["Load"],
-            linewidth=1.5, label="Load")
-    ax.set(xlim=(0, len(ranked)), ylim=(0, None), ylabel="Power (MW)",
-           xlabel="Hours ranked by generation (highest to lowest)")
+    charge = ranked["Battery charge"].to_numpy()
+    ax.stairs(-charge, edges, baseline=0, fill=True, linewidth=0,
+              color=COLOURS["Battery charge"], label="Battery charge")
+    ax.step(edges, np.r_[ranked["Load"].to_numpy(), ranked["Load"].iloc[-1]], where="post",
+            color=COLOURS["Load"], linewidth=1.5, label="Load")
+    ax.axhline(0, color="0.55", linewidth=0.6)
+    ax.set(xlim=(0, len(ranked)), ylim=(-1.05 * charge.max(), None), ylabel="Power (MW)",
+           xlabel="Hours ranked by net supply (highest to lowest)")
     ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
     ax.spines[["top", "right"]].set_visible(False)
     ax.set_axisbelow(True)
     ax.grid(axis="y", alpha=0.22)
-    ax.legend(loc="lower left", bbox_to_anchor=(0, 1), ncols=4, frameon=False)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1), ncols=5, frameon=False)
 
     png = BytesIO()
     fig.savefig(png, format="png", dpi=150)
