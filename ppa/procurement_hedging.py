@@ -93,6 +93,19 @@ def daily_residual_cost(hourly):
     return daily[["Before hedges", "After hedges"]].div(daily.Load, axis=0)
 
 
+def weekly_portfolio_cost(hourly, result):
+    """Same-dispatch weekly procurement costs per MWh of customer load."""
+    dispatch = result["dispatch"]
+    assumptions = result["assumptions"]
+    contracted_cost = (dispatch.PV * assumptions.pv_tariff + dispatch.Wind * assumptions.wind_tariff
+                       + result["fees"]["BESS fee"] / len(dispatch))
+    columns = ["Before hedges", "After hedges"]
+    totals = hourly[columns].add(contracted_cost, axis=0)
+    totals["Load"] = hourly.Load
+    weekly = totals.resample("W-MON", label="left", closed="left").sum()
+    return weekly[columns].div(weekly.Load.where(weekly.Load > 0), axis=0)
+
+
 @dataclass(frozen=True)
 class FirmingOffer:
     contract: Cap | Swap

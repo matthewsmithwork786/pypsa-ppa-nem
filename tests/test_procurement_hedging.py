@@ -3,7 +3,7 @@ import pytest
 
 from ppa.procurement import Procurement, dispatch_procurement
 from ppa.procurement_hedging import (
-    Cap, FirmingOffer, Swap, historical_cap_prices, optimise_hedges, settle_hedges,
+    Cap, FirmingOffer, Swap, historical_cap_prices, optimise_hedges, settle_hedges, weekly_portfolio_cost,
 )
 
 
@@ -57,3 +57,21 @@ def test_firm_cover_uses_feasible_battery_dispatch_and_deliverable_contracts():
     offers["Baseload"] = FirmingOffer(Swap(0, 100), 1, 0.5)
     with pytest.raises(ValueError, match="firm-cover target cannot be met"):
         optimise_hedges(ts, portfolio, ts.ts_MktPrice, offers, 0.5, 1)
+
+
+
+def test_weekly_all_in_cost_uses_total_load_and_reconciles_to_annual_cost():
+    hours = pd.date_range("2025-01-05 22:00", periods=4, freq="h")
+    dispatch = pd.DataFrame({"Load": [50, 100, 80, 20], "Spot price": [50, 100, 300, 400],
+                             "Spot purchases": [50, 100, 20, 20], "Excess sold": [10, 0, 0, 0],
+                             "PV": [0, 0, 60, 0], "Wind": [10, 0, 0, 0]}, index=hours)
+    assumptions = Procurement(pv_tariff=60, wind_tariff=100)
+    result = {"dispatch": dispatch, "assumptions": assumptions, "fees": {"BESS fee": 800}}
+    hourly, contracts, _ = settle_hedges(dispatch, {"Cap": Cap(5, 300, 10)}, {}, dispatch["Spot price"])
+    weekly = weekly_portfolio_cost(hourly, result)
+    assert weekly.index.tolist() == [pd.Timestamp("2024-12-30"), pd.Timestamp("2025-01-06")]
+    assert weekly["Before hedges"].tolist() == pytest.approx([13400/150, 18000/100])
+    annual = hourly["Before hedges"].sum() + 60*60 + 100*10 + 800
+    assert (weekly["Before hedges"] * [150, 100]).sum() == pytest.approx(annual)
+    assert (weekly["After hedges"] * [150, 100]).sum() == pytest.approx(
+        annual + contracts["Net hedge cost"].sum())

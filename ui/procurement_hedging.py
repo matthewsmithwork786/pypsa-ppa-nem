@@ -8,7 +8,11 @@ import streamlit as st
 from ppa.data import nem_data
 from ppa.procurement_hedging import (
     FIVE_MINUTE_SETTLEMENT, Cap, FirmingOffer, Swap, daily_residual_cost, historical_cap_prices,
-    optimise_hedges, settle_hedges,
+    optimise_hedges, settle_hedges, weekly_portfolio_cost,
+)
+
+from ui.procurement_hedging_charts import (
+    daily_hedge_scatter, hedge_volume_chart, hourly_hedge_chart, weekly_hedge_chart,
 )
 
 
@@ -170,9 +174,62 @@ def render_hedging(result, ts, uploaded_prices, fingerprint):
                  hide_index=True, width="stretch")
     st.caption("Daily risk measures cover residual spot costs and hedge cash flows per MWh of customer load. "
                "Days with zero customer load are excluded from the daily measures.")
-    with st.expander("Daily residual cost and worst day"):
-        st.line_chart(daily, y_label="A$/MWh of load")
-        worst_day = hourly.loc[str(daily["Before hedges"].idxmax().date())]
-        st.markdown(f"**Worst day before hedging · {worst_day.index[0]:%d %b %Y}**")
-        st.line_chart(worst_day[["Before hedges", "After hedges"]], y_label="A$ per hour")
+    _render_hedge_charts(hourly, daily, result, caps, swaps)
     st.caption(f"{price_note} Dispatch stays hourly. The block swap runs daily in NEM time and can cross midnight.")
+
+
+def _select_diagnostic_day():
+    points = st.session_state["hedge_daily_scatter"]["selection"]["points"]
+    if points:
+        st.session_state["hedge_diagnostic_day"] = points[-1]["customdata"][0]
+        st.session_state["hedge_hourly_period"] = "Day selected in diagnostics"
+
+
+def _render_hedge_charts(hourly, daily, result, caps, swaps):
+    st.subheader("Hourly residual load and purchase price")
+    period = st.radio("Hours to show", [
+        "Worst day before hedging", "Worst day after hedging", "Date range", "Day selected in diagnostics",
+    ], horizontal=True, key="hedge_hourly_period")
+    if period == "Date range":
+        first, last = hourly.index[0].date(), hourly.index[-1].date()
+        dates = st.date_input("Dates (AEST)", (first, min(first + pd.Timedelta(days=6), last)),
+                              min_value=first, max_value=last, key=f"hedge_dates_{first.year}")
+        start, end = (dates[0], dates[-1]) if dates else (None, None)
+    elif period == "Day selected in diagnostics":
+        day = st.session_state.get("hedge_diagnostic_day")
+        start = end = pd.Timestamp(day).date() if day else None
+    else:
+        column = "Before hedges" if period == "Worst day before hedging" else "After hedges"
+        start = end = daily[column].idxmax().date()
+    if start is None or not hourly.index[0].date() <= start <= hourly.index[-1].date():
+        message = ("Choose a date range." if period == "Date range"
+                   else "Select a day in Hedge diagnostics to see its hourly prices.")
+        st.info(message)
+    else:
+        part = hourly.loc[str(start):str(end)]
+        date_label = f"{start:%d %b %Y}" if start == end else f"{start:%d %b} – {end:%d %b %Y}"
+        st.caption(date_label)
+        st.plotly_chart(hourly_hedge_chart(part, caps, swaps), width="stretch", key="hedge_hourly_chart")
+        st.caption("Negative residual load means net export. The effective price includes net hedge settlements "
+                   "per MWh of net imports. It is shown when net imports are at least 5% of that hour’s load "
+                   "and positive. Hover over a residual-load bar for hourly dollar amounts.")
+
+    st.subheader("Hedge volumes by time of day")
+    st.plotly_chart(hedge_volume_chart(hourly, caps, swaps), width="stretch", key="hedge_volume_chart")
+    st.caption("The band shows the 10th to 90th percentiles of historical residual load at each hour. "
+               "Caps show contracted MW and only pay out above their own strike.")
+
+    st.subheader("Weekly all-in procurement cost")
+    st.plotly_chart(weekly_hedge_chart(weekly_portfolio_cost(hourly, result)),
+                    width="stretch", key="hedge_weekly_chart")
+    st.caption("Includes PPA payments, BESS tolling, spot purchases, export revenue and hedge settlements. "
+               "Both lines use the same dispatch to show the effect of financial hedges.")
+
+    with st.expander("Hedge diagnostics"):
+        st.markdown("**Daily hedge payoff versus exposure**")
+        st.plotly_chart(daily_hedge_scatter(daily), width="stretch", key="hedge_daily_scatter",
+                        on_select=_select_diagnostic_day, selection_mode="points")
+        st.caption("Each dot is a day. Below the diagonal some residual cost remains. Above it the residual "
+                   "position is a net receipt. Select a dot to load that day in the hourly chart above.")
+        st.markdown("**Daily residual cost before and after hedging**")
+        st.line_chart(daily, y_label="A$/MWh of load")

@@ -1,8 +1,10 @@
 import numpy as np
 import pandas as pd
 
+from ppa.procurement_hedging import Cap, Swap, daily_residual_cost, settle_hedges
 from ppa.procurement_reporting import allocate_sources
 from ui.procurement_charts import COLOURS, generation_duration_png, hourly_chart, monthly_chart
+from ui.procurement_hedging_charts import daily_hedge_scatter, hedge_volume_chart, hourly_hedge_chart
 from ui.procurement_plants import apply_map_selection
 from ui.tabs.nem_map import _tooltip
 
@@ -84,3 +86,30 @@ def test_map_click_selects_correct_technology_and_does_not_override_later_dropdo
     assert state["simple_Wind_plant"] == "WND1"
     apply_map_selection(state, "Unknown marker", plants, 2025)
     assert state["simple_Wind_plant"] == "WND1"
+
+
+
+def test_hedge_charts_show_net_exports_conditional_volume_and_payoffs():
+    index = pd.date_range("2025-01-05 22:00", periods=4, freq="h")
+    dispatch = pd.DataFrame({"Load": [50, 100, 80, 20], "Spot price": [50, 100, 300, 400],
+                             "Spot purchases": [10, 2, 0, 20], "Excess sold": [0, 0, 15, 0]},
+                            index=index)
+    caps = {"Cap": Cap(5, 300, 10)}
+    swaps = {"Night block": Swap(10, 100, 23, 1)}
+    hourly, _, _ = settle_hedges(dispatch, caps, swaps, dispatch["Spot price"])
+
+    event = hourly_hedge_chart(hourly, caps, swaps)
+    np.testing.assert_array_equal(event.data[0].y, [10, 2, -15, 20])
+    np.testing.assert_array_equal(event.data[1].y, [50, 100, 300, 400])
+    np.testing.assert_allclose(event.data[2].y, [55, np.nan, np.nan, 377.5])
+    assert event.layout.xaxis.matches == "x2"
+    assert event.data[0].customdata[2][2] == hourly["After hedges"].iloc[2]
+
+    volumes = {trace.name: trace for trace in hedge_volume_chart(hourly, caps, swaps).data}
+    assert list(np.flatnonzero(volumes["Night block"].y)) == [0, 23]
+    assert list(volumes["Cap (conditional)"].y) == [5] * 24
+
+    daily = daily_residual_cost(hourly)
+    cloud = daily_hedge_scatter(daily)
+    np.testing.assert_allclose(cloud.data[0].y, daily["Before hedges"] - daily["After hedges"])
+    assert cloud.data[0].customdata[0][0] == "2025-01-05"
