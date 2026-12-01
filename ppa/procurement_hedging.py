@@ -116,13 +116,20 @@ class FirmCover:
         firmness = np.array([offer.firmness for offer in self.offers.values()])
         model.add_constraints((volumes * firmness).sum() <= peak, name="Hedge_volume_limit")
         contracted = 0
+        all_day_offers = True
         for name, offer in self.offers.items():
             window = (offer.contract.applies(ts.index.hour) if isinstance(offer.contract, Swap)
                       else np.ones(len(ts)))
+            all_day_offers &= not offer.max_mw or bool(np.all(window))
             delivery_hours = pd.Series(window, index=ts.index, dtype=float)
             contracted = contracted + volumes.sel(hedge_product=name) * (delivery_hours * offer.firmness)
+        required = self.target * ts.ts_LoadMW
         physical = self.ppa_credit * (delivery - discharge) + discharge
-        model.add_constraints(physical + contracted >= self.target * ts.ts_LoadMW, name="Firm_cover")
+        model.add_constraints(physical + contracted >= required, name="Firm_cover")
+        if all_day_offers and self.ppa_credit == 0:
+            # The battery cannot discharge in every hour of a cyclic year: it
+            # must either recharge in an hour with zero discharge or remain idle.
+            model.add_constraints(contracted.isel(snapshot=0) >= required.min(), name="Minimum_all_day_cover")
         model.objective += (volumes * self.costs.to_numpy()).sum()
 
 
