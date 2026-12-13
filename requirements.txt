@@ -15,3 +15,5 @@ folium==0.20.0
 streamlit-folium==0.27.2
 # Default capacity sizing representation. Keep paired with highspy<=1.15.0.
 tsam==3.4.2
+
+# NEM and WEM profiles and settlement prices use bundled offline caches.
