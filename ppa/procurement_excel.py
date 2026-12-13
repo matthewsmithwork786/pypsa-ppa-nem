@@ -41,7 +41,8 @@ def export_procurement(result):
     annual.title = "Annual financials"
     hourly = wb.create_sheet("Hourly dispatch")
     columns = list(d.columns)
-    hourly.append(["Timestamp (AEST)", *[f"{c} ({'A$/MWh' if c == 'Spot price' else 'MWh' if c == 'Stored energy' else 'MW'})" for c in columns]])
+    clock = d.attrs.get("clock", "AEST")
+    hourly.append([f"Timestamp ({clock})", *[f"{c} ({'A$/MWh' if c == 'Spot price' else 'MWh' if c == 'Stored energy' else 'MW'})" for c in columns]])
     for timestamp, row in d.iterrows():
         hourly.append([timestamp.to_pydatetime(), *[float(v) for v in row]])
     last = len(d) + 1
@@ -68,6 +69,10 @@ def export_procurement(result):
     annual.merge_cells("A1:F1")
     annual["A1"] = f"Data centre procurement · {d.index[0].year}"
     annual["A1"].font = Font(size=16, bold=True, color="17365D")
+    annual["H3"], annual["I3"] = "Electricity market", d.attrs.get("market", "NEM")
+    annual["H4"], annual["I4"] = "Local time", clock
+    annual.column_dimensions["H"].width = 22
+    annual.column_dimensions["I"].width = 16
     annual["A3"] = "Annual load (GWh)"
     formula("B3", f"SUM({span('Load')})/1000", d.Load.sum() / 1000)
     annual["A4"], annual["B4"] = "Peak load (MW)", s.peak_mw

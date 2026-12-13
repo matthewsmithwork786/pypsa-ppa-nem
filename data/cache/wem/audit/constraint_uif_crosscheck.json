@@ -1,0 +1,11 @@
+{
+  "source_url": "https://data.wa.aemo.com.au/public/market-data/wemde/dispatchSolution/dispatchData/previous/DispatchSolutionReference_20250101.zip",
+  "range_receipt": {
+    "member": "first primary solution",
+    "byte_offset": 0,
+    "prefix_bytes": 131072,
+    "prefix_sha256": "efa17259047165a4c739a1b0131997265e59114b49f601d61c8644a8c12b7310"
+  },
+  "maximum_difference_mw": 5.000000001587068e-06,
+  "plants_compared": 13
+}

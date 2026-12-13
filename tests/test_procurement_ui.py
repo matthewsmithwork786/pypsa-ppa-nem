@@ -6,11 +6,13 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 
-def test_five_page_workflow_runs_and_invalidates_edited_results():
+def test_six_page_workflow_runs_and_invalidates_edited_results():
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "streamlit_app.py"),
                             default_timeout=360).run()
     assert not app.exception
-    assert len(app.tabs) == 5
+    assert len(app.tabs) == 6
+    assert "Hedging" in app.tabs[5].label
+    assert app.tabs[5].info
     assert not app.tabs[0].info
     assert len(app.tabs[0].markdown) == 2
     assert "PyPSA" in app.tabs[0].markdown[0].value
@@ -22,6 +24,7 @@ def test_five_page_workflow_runs_and_invalidates_edited_results():
     assert "simple_nsw_annual" in keys
     assert "simple_aemo_annual" not in keys
     assert "simple_fixed_pv" not in keys
+    assert "simple_fixed_protected_share" not in keys
     assert app.slider(key="simple_cf_min_wind").value == 0
     assert app.slider(key="simple_cf_min_pv").value == 0
     assert app.multiselect(key="simple_map_regions").value
@@ -39,6 +42,24 @@ def test_five_page_workflow_runs_and_invalidates_edited_results():
     assert app.metric[3].value == f"A${result['net_cost'] / d.Load.sum():,.2f}/MWh"
     assert d.Load.sum() == 75 * 8760
     assert d["Excess sold"].sum() > 0
+    hedge_metrics = {m.label: m.value for m in app.tabs[5].metric}
+    assert hedge_metrics["Portfolio before hedges"] == app.metric[3].value
+    assert hedge_metrics["Portfolio after hedges"] == app.metric[3].value
+    app.number_input(key="hedge_cap_mw_300").set_value(10.0)
+    app.number_input(key="hedge_swap_mw_block").set_value(15.0).run()
+    assert not app.exception
+    assert app.session_state["simple_result"][1]["net_cost"] == result["net_cost"]
+    hedge_metrics = {m.label: m.value for m in app.tabs[5].metric}
+    assert hedge_metrics["Net hedge cost"] != "A$0.00/MWh"
+    assert any("five-minute NSW" in c.value for c in app.tabs[5].caption)
+    app.radio(key="hedge_sizing").set_value("Optimise firm cover").run()
+    app.number_input(key="hedge_swap_mw_base_limit").set_value(75.0)
+    app.number_input(key="hedge_swap_price_base").set_value(250.0)
+    next(button for button in app.button if button.label == "Optimise hedge volumes").click().run()
+    assert not app.exception
+    assert not app.error
+    assert any(m.label == "Lowest hourly firm cover" and m.value == "100.0%" for m in app.tabs[5].metric)
+    assert app.session_state["simple_result"][1]["net_cost"] == result["net_cost"]
     app.radio(key="simple_requirement_mode").set_value("AEMO").run()
     assert not app.exception
     assert not app.metric
@@ -64,6 +85,8 @@ def test_five_page_workflow_runs_and_invalidates_edited_results():
     app.number_input(key="simple_fixed_pv").set_value(120)
     app.number_input(key="simple_fixed_wind").set_value(80)
     app.number_input(key="simple_fixed_bess").set_value(10)
+    assert app.number_input(key="simple_fixed_protected_share").value == 0
+    app.number_input(key="simple_fixed_protected_share").set_value(300.0)
     app.number_input(key="simple_fixed_bess_energy").set_value(60.0).run()
     app.button[0].click().run()
     assert not app.exception
@@ -72,7 +95,9 @@ def test_five_page_workflow_runs_and_invalidates_edited_results():
     assert result["capacities"] == {"PV": 120, "Wind": 80, "BESS": 10}
     assert result["assumptions"].storage_duration_h == 6
     assert len(result["matching"]) == 8
-    assert result["compliance"].empty
+    assert result["compliance"].iloc[0].Target == 3
+    assert result["dispatch"].Curtailed.sum() == pytest.approx(0, abs=1e-6)
+    assert any("short of the selected level" in x.value for x in app.info)
 
 
 def test_capacity_factor_filters_apply_to_dropdowns_and_allow_empty_results():

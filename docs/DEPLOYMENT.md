@@ -51,3 +51,7 @@ MPLCONFIGDIR=/tmp/mplcache python3 -m pytest -q -p no:cacheprovider
 ```
 
 The GitHub Actions workflow runs this suite on pushes and pull requests. For data-source setup and cache refresh procedures, see [data acquisition](DATA_ACQUISITION.md).
+
+## Standard DC app
+
+The standard DC URL is <https://pypsa-ppa-nem-dc.streamlit.app/>. It tracks `feature/simple-procurement` with `streamlit_app.py` as the entry point. The DC branch includes the six-page hedging workflow and the separate WEM market selection. `test/dc-residual-hedging` retains the same functionality for existing test deployments. The general developer-return app continues to use the repository's `main` branch.
